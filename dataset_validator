@@ -1,0 +1,115 @@
+# Задача 2. Проверка целостности датасета.
+#  python validate.py
+
+import csv
+import os
+import sys
+import soundfile as sf
+
+
+try:
+    from common import categories, audio_dir, dataset_path, normalize
+except ImportError:
+    categories = ["accounts", "network", "printers", "apps"]
+    audio_dir = "audio"
+    dataset_path = "dataset.csv"
+
+    def normalize(t):
+        return t.lower().strip()
+
+# Значения колонки split в dataset.csv
+splits = ("train", "test")
+# По 4 записи на категорию в каждом split. всего 32.
+per_split = 4
+required_cols = ("file", "speaker", "category", "split", "text")
+
+
+def validate_dataset(path=dataset_path):
+    # Возвращает список ошибок. Пустой список - данные в порядке
+    errors = []
+
+    if not os.path.exists(path):
+        return [f"нет файла датасета: {path}"]
+
+    with open(path, encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        missing = [c for c in required_cols if c not in (reader.fieldnames or [])]
+        if missing:
+            return [f"в dataset.csv нет колонок: {', '.join(missing)}"]
+        rows = list(reader)
+
+    seen = set()  # имена файлов, уже встреченные в таблице
+    # Счётчики записей по каждой паре
+    counts = {(c, s): 0 for c in categories for s in splits}
+
+    # поверка на поля, повторки, наличие и формат WAV.
+    for i, row in enumerate(rows, start=2):
+        fname = (row.get("file") or "").strip()
+        cat = (row.get("category") or "").strip()
+        split = (row.get("split") or "").strip()
+        spk = (row.get("speaker") or "").strip()
+        text = row.get("text") or ""
+
+        if fname in seen:
+            errors.append(f"строка {i}: дубль файла {fname}")
+        seen.add(fname)
+
+        if cat not in categories:
+            errors.append(f"строка {i}: неизвестная категория '{cat}'")
+        if split not in splits:
+            errors.append(f"строка {i}: split='{split}' (нужно train/test)")
+        if not spk:
+            errors.append(f"строка {i}: пустой диктор")
+        if not normalize(text).strip():
+            errors.append(f"строка {i}: пустая расшифровка")
+        if cat in categories and split in splits:
+            counts[(cat, split)] += 1
+
+        # Файл должен читаться как WAV.
+        fpath = os.path.join(audio_dir, fname)
+        if not fname or not os.path.exists(fpath):
+            errors.append(f"строка {i}: нет файла {fname}")
+            continue
+        try:
+            info = sf.info(fpath)
+        except Exception as e:
+            errors.append(f"строка {i}: {fname} не читается как WAV ({e})")
+            continue
+
+        # Требуемый формат: моно, 16000 Гц, 16 бит
+        if info.channels != 1:
+            errors.append(f"строка {i}: {fname} — {info.channels} канал(ов), нужно моно")
+        if info.samplerate != 16000:
+            errors.append(f"строка {i}: {fname} — {info.samplerate} Гц, нужно 16000")
+        if info.subtype != "PCM_16":
+            errors.append(f"строка {i}: {fname} — {info.subtype}, нужно 16 бит")
+
+    # в каждой категории ровно per_split train и per_split test
+    for c in categories:
+        for s in splits:
+            if counts[(c, s)] != per_split:
+                errors.append(f"категория '{c}', {s}: {counts[(c, s)]} (нужно {per_split})")
+
+    # общее число строк должно совпадать с ожидаемым (32)
+    expected_total = len(categories) * per_split * len(splits)
+    if len(rows) != expected_total:
+        errors.append(f"всего строк {len(rows)}, нужно {expected_total}")
+
+    return errors
+
+
+def main():
+    errors = validate_dataset()
+    if not errors:
+        print("ошибок нет")
+        return 0
+    print(f"найдено проблем: {len(errors)}")
+    for e in errors:
+        print(" -", e)
+    return 1
+
+
+# Запускаем main() при прямом запуске файла, а не при импорте.
+# sys.exit передаёт 0/1 наружу, чтобы main.py мог остановить конвейер
+if __name__ == "__main__":
+    sys.exit(main())
