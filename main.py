@@ -45,6 +45,8 @@ def main():
     print("5) Отчёт")
     report.run()
 
+    print("Готово")
+
     return 0
 
 if __name__ == "__main__":
